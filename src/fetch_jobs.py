@@ -15,6 +15,7 @@ import sys
 import html
 import json
 import re
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -128,6 +129,20 @@ def fetch_simplify(kind):
 
 
 FH_EMP = {"internship": "Intern", "fellowship": "Intern", "part_time": "Part-time", "contract": "Contract"}
+
+
+TRACKING = re.compile(r"^(utm_\w+|gh_src|src|source|ref|lang|locale|codes)$", re.I)
+
+
+def same_posting(url):
+    """Link reduced to what identifies the posting, for spotting duplicates. Only tracking
+    parameters are dropped: many hiring systems put the job id itself in the query
+    (UKG ?opportunityId=, ADP ?jobId=, Taleo ?job=), so the query can't be thrown away."""
+    if not url:
+        return ""
+    p = urllib.parse.urlsplit(url)
+    q = sorted((k, v) for k, v in urllib.parse.parse_qsl(p.query) if not TRACKING.match(k))
+    return urllib.parse.urlunsplit(("", p.netloc.lower(), p.path.rstrip("/"), urllib.parse.urlencode(q), ""))
 
 
 def from_freehire(rows):
@@ -452,7 +467,7 @@ def main():
         states, remote_us, us = parse_location(j["location"], j.get("country", ""))
         if not us:
             continue
-        url = (j["url"] or "").split("?")[0].rstrip("/")
+        url = same_posting(j["url"])
         key = (norm(j["company"]), norm(j["title"]), tuple(states))
         if (url and url in seen_url) or key in seen_key:
             continue
