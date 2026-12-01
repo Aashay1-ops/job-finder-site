@@ -923,7 +923,9 @@ const BOARD_NAMES = { adzuna: "Adzuna", energyjobline: "Energy Jobline", whatjob
   simplify: "Simplify", jobgether: "Jobgether", monster: "Monster", lensa: "Lensa", jooble: "Jooble", remoteok: "Remote OK", remotive: "Remotive" };
 function linkTarget(url) {
   // -> { board: null } for the employer's own hiring site, or { board: "Adzuna" } for a job board
-  let host = ""; try { host = new URL(url).hostname.toLowerCase() } catch { return { board: null } }
+  let host = "", path = ""; try { const u = new URL(url); host = u.hostname.toLowerCase(); path = u.pathname } catch { return { board: null } }
+  // freehire's /go/ links are redirects straight to the employer's posting, not a listing on freehire
+  if (/(^|\.)freehire\.me$/.test(host) && path.startsWith("/api/v1/go/")) return { board: null, redirect: true };
   const m = host.match(JOB_BOARDS);
   return { board: m ? (BOARD_NAMES[m[2].toLowerCase()] || host.replace(/^www\./, "")) : null };
 }
@@ -1217,7 +1219,9 @@ function openJob(j) {
     if (url) {
       const { board } = linkTarget(url);
       a.href = url; a.textContent = postingLabel(url); a.removeAttribute("aria-disabled");
-      a.title = board ? `This listing is on ${board}, which relisted it. Use "Company careers page" to apply on ${j.company}'s own site.` : `Opens this job on ${j.company}'s own hiring site`;
+      const { redirect } = linkTarget(url);
+      a.title = board ? `This listing is on ${board}, which relisted it. Use "Company careers page" to apply on ${j.company}'s own site.`
+        : redirect ? `Opens this job on ${j.company}'s own hiring site (through a freehire.me redirect)` : `Opens this job on ${j.company}'s own hiring site`;
       a.classList.toggle("primary", !board);                 // a job-board link is shown as a secondary button
       const note = $("#board-note");
       if (note) note.hidden = !board, note.textContent = board ? `This listing is on ${board}, not ${j.company}'s own site. To apply directly, use "Company careers page" and search for the role there.` : "";

@@ -138,7 +138,9 @@ def from_freehire(rows):
         dates = [d for d in (r["posted_at"], r["created_at"][:10]) if d]
         out.append({
             "id": "fh-" + r["slug"], "title": r["title"], "company": r["company"],
-            "location": r["location"] or "; ".join(r["cities"]), "url": r["url"], "posted": min(dates) if dates else "",
+            "location": r["location"] or "; ".join(r["cities"]),
+            # rows saved after freehire stopped sending links have url "": use its redirect
+            "url": r["url"] or "https://freehire.me/api/v1/go/" + r["slug"], "posted": min(dates) if dates else "",
             "description": (r["summary"] + "\n\n" + r["description"]).strip(),
             "emp": FH_EMP.get(r["employment_type"], ""), "mode": r["work_mode"], "country": "US",
             "source": "freehire (" + (r["source"] or "?") + ")", "fh": {
@@ -452,9 +454,10 @@ def main():
             continue
         url = (j["url"] or "").split("?")[0].rstrip("/")
         key = (norm(j["company"]), norm(j["title"]), tuple(states))
-        if url in seen_url or key in seen_key:
+        if (url and url in seen_url) or key in seen_key:
             continue
-        seen_url.add(url)
+        if url:  # an empty link says nothing about duplicates
+            seen_url.add(url)
         seen_key[key] = True
         jt = job_type(j)
         mode, mode_src = work_mode(j, remote_us, states)

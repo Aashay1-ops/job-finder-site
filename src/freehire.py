@@ -79,11 +79,80 @@ def get(path, params, tries=6):
             time.sleep(3 * (i + 1))
 
 
+# Since late Nov 2026 the API leaves "url" empty and only gives apply_url, a freehire redirect.
+# external_id still names the posting on the employer's hiring system, so for the common systems
+# the direct link is rebuilt from it (checked against the redirect targets); others use the redirect.
+def _parts(ext, n):
+    """'a/b:c' -> pieces split on the first ':' then '/', or None if the shape doesn't match."""
+    left, sep, right = ext.partition(":")
+    if not sep or not right:
+        return None
+    bits = left.split("/") + [right]
+    return bits if len(bits) == n and all(bits) else None
+
+
+EMPLOYER_URL = {
+    "workday": lambda e: (lambda p: p and f"https://{p[0]}{p[1]}")(e.partition(":")[::2] if ":/" in e else None),
+    "oracle": lambda e: (lambda p: p and f"https://{p[0]}/hcmUI/CandidateExperience/en/sites/{p[1]}/job/{p[2]}")(_parts(e, 3)),
+    "smartrecruiters": lambda e: (lambda p: p and f"https://jobs.smartrecruiters.com/{p[0]}/{p[1]}")(_parts(e, 2)),
+    "paycom": lambda e: (lambda p: p and f"https://www.paycomonline.net/v4/ats/web.php/portal/{p[0]}/jobs/{p[1]}")(_parts(e, 2)),
+    "ukg": lambda e: (lambda p: p and f"https://{p[0]}/{p[1]}/JobBoard/{p[2]}/OpportunityDetail?opportunityId={p[3]}")(_parts(e, 4)),
+    "paylocity": lambda e: (lambda p: p and f"https://recruiting.paylocity.com/Recruiting/Jobs/Details/{p[1]}")(_parts(e, 2)),
+    "icims": lambda e: (lambda p: p and f"https://{p[0]}/jobs/{p[1]}/job")(_parts(e, 2)),
+    "greenhouse": lambda e: (lambda p: p and f"https://job-boards.greenhouse.io/{p[0]}/jobs/{p[1]}")(_parts(e, 2)),
+    "phenom": lambda e: (lambda p: p and f"https://{p[0]}/us/en/job/{p[1]}")(_parts(e, 2)),
+    "careerplug": lambda e: (lambda p: p and f"https://{p[0]}.careerplug.com/jobs/{p[1]}")(_parts(e, 2)),
+    "adpmyjobs": lambda e: (lambda p: p and f"https://myjobs.adp.com/{p[0]}/cx/job/{p[1]}")(_parts(e, 2)),
+    "dayforce": lambda e: (lambda p: p and f"https://jobs.dayforcehcm.com/en-US/{p[0]}/{p[1]}/jobs/{p[2]}")(_parts(e, 3)),
+    "jazzhr": lambda e: (lambda p: p and f"https://{p[0]}.applytojob.com/apply/{p[1]}")(_parts(e, 2)),
+    "ukgready": lambda e: (lambda p: p and f"https://{p[0]}/ta/{p[1]}.careers?ShowJob={p[2]}")(_parts(e, 3)),
+    "bamboohr": lambda e: (lambda p: p and f"https://{p[0]}.bamboohr.com/careers/{p[1]}")(_parts(e, 2)),
+    "ashby": lambda e: (lambda p: p and f"https://jobs.ashbyhq.com/{p[0]}/{p[1]}")(_parts(e, 2)),
+    "lever": lambda e: (lambda p: p and f"https://jobs.lever.co/{p[0]}/{p[1]}")(_parts(e, 2)),
+    "applitrack": lambda e: (lambda p: p and f"https://www.applitrack.com/{p[0]}/onlineapp/jobpostings/view.asp?AppliTrackJobId={p[1]}")(_parts(e, 2)),
+    "workable": lambda e: (lambda p: p and f"https://apply.workable.com/{p[0]}/j/{p[1]}/")(_parts(e, 2)),
+    "taleo": lambda e: (lambda p: p and f"https://{p[0]}/careersection/{p[1]}/jobdetail.ftl?job={p[2]}&lang=en")(_parts(e, 3)),
+    "manatal": lambda e: (lambda p: p and f"https://www.careers-page.com/{p[0]}/job/{p[1]}")(_parts(e, 2)),
+    "hrmdirect": lambda e: (lambda p: p and f"https://apply.clearcompany.com/{p[0]}?jobId={p[1]}")(_parts(e, 2)),
+    "applicantpro": lambda e: (lambda p: p and f"https://{p[0]}.applicantpro.com/jobs/{p[1]}")(_parts(e, 2)),
+    "isolvedhire": lambda e: (lambda p: p and f"https://{p[0]}.isolvedhire.com/jobs/{p[1]}")(_parts(e, 2)),
+    "rippling": lambda e: (lambda p: p and f"https://ats.rippling.com/{p[0]}/jobs/{p[1]}")(_parts(e, 2)),
+    "zohorecruit": lambda e: (lambda p: p and f"https://{p[0]}/jobs/Careers/{p[1]}")(_parts(e, 2)),
+    "eightfold": lambda e: (lambda p: p and f"https://{p[0]}/careers/job/{p[2]}")(_parts(e, 3)),
+    "jobappnetwork": lambda e: (lambda p: p and f"https://apply.jobappnetwork.com/clients/{p[0]}/posting/{p[1]}/")(_parts(e, 2)),
+    "paycor": lambda e: (lambda p: p and f"https://recruitingbypaycor.com/career/JobIntroduction.action?clientId={p[0]}&id={p[1]}")(_parts(e, 2)),
+    "adp": lambda e: (lambda p: p and len(p) == 3 and all(p) and
+                      f"https://workforcenow.adp.com/mascsr/default/mdf/recruitment/recruitment.html?cid={p[0]}&ccId={p[1]}&jobId={p[2]}")(e.split(":")),
+    "linkedin": lambda e: e.isdigit() and f"https://www.linkedin.com/jobs/view/{e}/",
+    "dice": lambda e: e.startswith(":") and len(e) > 1 and f"https://www.dice.com/job-detail/{e[1:]}",
+    "devglobaljobs": lambda e: e.startswith(":") and len(e) > 1 and f"https://devglobaljobs.com/jobs/detail/{e[1:]}",
+}
+
+
+def employer_url(j):
+    """Direct link to the posting: the API's url, else rebuilt from external_id, else the redirect."""
+    if j.get("url"):
+        return j["url"]
+    build = EMPLOYER_URL.get(j.get("source") or "")
+    try:
+        u = build and build(j.get("external_id") or "")
+    except Exception:
+        u = None
+    if u:
+        return u
+    return go_url(j.get("public_slug") or "") if j.get("public_slug") else (j.get("apply_url") or "")
+
+
+def go_url(slug):
+    """freehire's redirect to the employer's page (works for every source)."""
+    return f"https://freehire.me/api/v1/go/{slug}"
+
+
 def slim(j):
     """Keep only what the pipeline uses (the raw rows are ~3 KB each)."""
     e = j.get("enrichment") or {}
     r = j.get("reality") or {}
-    url = j.get("url") or ""
+    url = employer_url(j)
     if "utm_" in url:  # freehire tags outbound links; drop its tracking params
         p = urllib.parse.urlsplit(url)
         q = [(k, v) for k, v in urllib.parse.parse_qsl(p.query) if not k.startswith("utm_")]
