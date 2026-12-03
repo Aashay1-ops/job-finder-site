@@ -1,22 +1,49 @@
 # Rebuilds the job dashboard every 6 hours and publishes it to GitHub Pages.
+# GitHub often skips scheduled runs when it is busy, so a fixed 6-hour schedule ended up running about
+# twice a day. Instead a quick check runs every hour and starts the real refresh only once the live
+# data is 5.5+ hours old: a skipped hour just means the next one catches up.
 # Runs in the public job-finder-site repo; resumes arrive via the RESUMES_JSON secret and are never published.
 name: Job refresh
 
 on:
   schedule:
-    - cron: "7 */6 * * *"   # 00:07, 06:07, 12:07, 18:07 UTC (GitHub may start scheduled runs a few minutes late)
+    - cron: "37 * * * *"    # hourly check at :37 (off the busy top of the hour); refreshes only when due
   workflow_dispatch:         # "Run workflow" button (linked from the dashboard) for an immediate refresh
 
 permissions:
   contents: write   # push the built site to the gh-pages branch
-
-concurrency:
-  group: job-refresh
-  cancel-in-progress: false
+  actions: read     # the hourly check looks at other refresh runs
 
 jobs:
-  build:
+  # A few seconds per hour. The "Refresh now" button (workflow_dispatch) always refreshes.
+  check:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      due: ${{ steps.due.outputs.due }}
+    steps:
+      - id: due
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then echo "due=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # another refresh running, or one failed in the last 3 hours (don't retry a broken run every hour)
+          blocked=$(gh api "repos/${{ github.repository }}/actions/workflows/refresh.yml/runs?per_page=30" -q \
+            "[.workflow_runs[] | select(.id != ${{ github.run_id }}) | select(.status == \"in_progress\" or .status == \"queued\"
+              or (.conclusion == \"failure\" and (now - (.created_at | fromdateiso8601)) < 10800))] | length")
+          live=$(curl -sf "https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/meta.json?t=$(date +%s)" \
+                 | python3 -c "import json,sys;print(json.load(sys.stdin)['fetched_at'])" || echo "")
+          age=$(python3 -c "import sys;from datetime import datetime,timezone as tz;s=sys.argv[1];print(int((datetime.now(tz.utc)-datetime.fromisoformat(s)).total_seconds()//60) if s else 9999)" "$live")
+          echo "live data: ${live:-unknown} (${age} min old) · other active or recently failed runs: $blocked"
+          if [ "$blocked" -eq 0 ] && [ "$age" -ge 330 ]; then echo "due=true"; else echo "due=false"; fi >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.due == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: job-refresh
+      cancel-in-progress: false
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
