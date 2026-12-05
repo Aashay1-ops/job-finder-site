@@ -190,6 +190,20 @@ def read_slice(params, stop_before=None):
     return rows
 
 
+def read_complete(params, tries=3):
+    """A whole slice, re-read while rows are missing. While freehire adds jobs, paging shifts:
+    a page can repeat rows from the last one, and each repeat stands in for a row never returned
+    (the Dec 2026 sweeps lost 6-8% this way). Rows from all passes are combined."""
+    want = min(total(params), CAP)
+    got = {}
+    for i in range(1 + tries):
+        before = len(got)
+        got.update((j["public_slug"], j) for j in read_slice(params))
+        if len(got) >= want or (i and len(got) == before):
+            break  # complete, or another pass found nothing new
+    return list(got.values())
+
+
 def split_by_source(params):
     """Break a slice bigger than the cap into per-source slices (each posting has one source)."""
     facets = get("/jobs/facets", params)["data"]["facets"].get("source", {})
@@ -209,7 +223,7 @@ def full_sweep():
             plan.append(sub)
     rows = {}
     with cf.ThreadPoolExecutor(3) as ex:
-        for batch in ex.map(read_slice, plan):
+        for batch in ex.map(read_complete, plan):
             for j in batch:
                 rows[j["public_slug"]] = slim(j)
     return rows, incomplete, len(plan)
