@@ -1,0 +1,31 @@
+# Keeps the dashboard updating about every 6 hours. GitHub drops most scheduled runs for this repo,
+# so each refresh starts this timer when it ends; the timer waits, then starts the next refresh, and
+# asks the freehire sweep to run if one is due (that workflow decides, about twice a week).
+# Only one timer waits at a time: starting a new one cancels any still waiting.
+# If the chain ever breaks, "Refresh now" on the dashboard (or "Run workflow" on Job refresh) restarts it.
+name: Refresh timer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write   # start the next runs
+
+concurrency:
+  group: refresh-timer
+  cancel-in-progress: true
+
+jobs:
+  wait:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345   # GitHub's limit is 360
+    steps:
+      - name: Wait about 5.5 hours
+        run: sleep 19800
+
+      - name: Start the next refresh, and the freehire sweep if due
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run refresh.yml --repo "${{ github.repository }}" --ref main
+          gh workflow run freehire-sweep.yml --repo "${{ github.repository }}" --ref main -f only_if_due=true

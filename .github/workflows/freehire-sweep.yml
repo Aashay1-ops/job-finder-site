@@ -1,13 +1,19 @@
 # Full freehire.me sweep, twice a week. Takes ~3 hours because freehire throttles sustained use,
 # so it runs apart from the regular refresh; the next refresh adopts its result.
-# GitHub sometimes skips scheduled runs, so a quick check runs every 6 hours and starts the sweep
-# once the last successful one is 3+ days old (about twice a week, catching up after a skip).
+# GitHub drops most scheduled runs, so the refresh timer (refresh-timer.yml) asks for a sweep every
+# ~6 hours with only_if_due; the check starts it once the last sweep is 3+ days old (about twice a
+# week). The schedule below is only a backup.
 name: freehire full sweep
 
 on:
   schedule:
     - cron: "43 5,11,17,23 * * *"   # check 4x a day at :43; sweeps only when due
   workflow_dispatch:
+    inputs:
+      only_if_due:
+        description: "Sweep only if the last sweep is 3+ days old (used by the refresh timer)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,7 +30,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "${{ github.event_name }}" != "schedule" ]; then echo "due=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "${{ github.event_name }}" != "schedule" ] && [ "${{ inputs.only_if_due }}" != "true" ]; then echo "due=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           # hours since the last sweep that actually ran and succeeded (check-only runs have a skipped sweep job)
           last=$(gh api "repos/${{ github.repository }}/actions/workflows/freehire-sweep.yml/runs?per_page=40" -q \
             '[.workflow_runs[] | select(.id != ${{ github.run_id }}) | select(.status == "in_progress" or .status == "queued" or .conclusion == "success" or .conclusion == "failure")] | .[].id' |
