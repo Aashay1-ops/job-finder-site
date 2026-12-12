@@ -176,13 +176,23 @@ def total(params):
 
 
 def read_slice(params, stop_before=None):
-    """All rows of one slice (<= CAP), newest first. With stop_before, stop at older rows."""
-    rows, offset = [], 0
+    """All rows of one slice (<= CAP), newest first. With stop_before, stop at older rows.
+
+    The slice's end comes from the API's own total, not from a short page: under load the API
+    sometimes returns a short or empty page in the middle of a slice (the Dec 12 sweep lost a
+    quarter of all jobs by stopping there). Such pages are asked for again."""
+    rows, offset, want = [], 0, None
     while offset + PAGE <= CAP:
-        d = get("/jobs/search", {**params, "limit": PAGE, "offset": offset, "sort": "created_at"})
-        page = d.get("data") or []
+        for attempt in range(4):
+            d = get("/jobs/search", {**params, "limit": PAGE, "offset": offset, "sort": "created_at"})
+            page = d.get("data") or []
+            if want is None:
+                want = min((d.get("meta") or {}).get("total", 0), CAP)
+            if len(page) == PAGE or offset + len(page) >= want:
+                break
+            time.sleep(5 * (attempt + 1))  # a short page before the end: ask again
         rows += page
-        if len(page) < PAGE:
+        if not page or offset + len(page) >= want:
             break
         if stop_before and page[-1].get("created_at", "")[:19] < stop_before:
             break
@@ -221,11 +231,22 @@ def full_sweep():
             if total(sub) > CAP:
                 incomplete.append(sub)  # read what the cap allows and report it
             plan.append(sub)
-    rows = {}
+    rows, short = {}, []
+    def read(s):
+        got = read_complete(s)
+        want = min(total(s), CAP)
+        if len(got) < 0.97 * want:
+            short.append((len(got), want, s))
+        return got
     with cf.ThreadPoolExecutor(3) as ex:
-        for batch in ex.map(read_complete, plan):
+        for batch in ex.map(read, plan):
             for j in batch:
                 rows[j["public_slug"]] = slim(j)
+    if short:  # a slice still well under the API's count: report it instead of losing it quietly
+        lost = sum(w - g for g, w, _ in short)
+        print(f"  WARNING: {len(short)} slice(s) came back short, about {lost:,} jobs missing:")
+        for g, w, s in sorted(short, key=lambda x: x[0] - x[1])[:10]:
+            print(f"    {g:,} of {w:,}  {s}")
     return rows, incomplete, len(plan)
 
 
